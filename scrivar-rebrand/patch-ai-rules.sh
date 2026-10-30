@@ -33,36 +33,47 @@
 #   6. library.js   — Asc.Editor.callCommand goes through the shared one-at-a-time
 #                     command queue (ScrivarDocProps.runCommand); clearer
 #                     Make shorter / Keywords / Explain-as-link prompts
+#   7. (marker SCRIVAR-TABS) the docked AI panel with Chat / Rules / References tabs:
+#      register.js  — the chatbot opens docked (panelRight) unless the user undocked
+#                     it; the background page answers the tabs' document requests
+#                     (AI.Scrivar.attachPanel, context.js)
+#      chat.html    — tab strip + the two tab panels; loads scripts/scrivar/
+#                     {docProps,context,panelModel,panel,rulesTab,referencesTab}.js
+#                     and resources/styles/scrivar-tabs.css (new files, committed
+#                     directly to the fork)
 #
 # Run order: AFTER patch-ai-plugin.sh (several anchors include its
 # SCRIVAR-NOTICE / SCRIVAR-LOCK edits). Re-run after any onlyoffice.github.io
-# upstream rebase. Idempotent: every edit is guarded by the SCRIVAR-RULES marker
-# in its file, and every anchor is asserted (fails loudly when upstream moved).
+# upstream rebase. Idempotent: every edit is guarded by its marker (SCRIVAR-RULES,
+# or SCRIVAR-TABS for section 7) in its file, and every anchor is asserted
+# (fails loudly when upstream moved).
 set -euo pipefail
 cd "$(dirname "$0")/../../onlyoffice.github.io/sdkjs-plugins/content/ai"
 
-for f in scripts/scrivar/docProps.js scripts/scrivar/context.js; do
+for f in scripts/scrivar/docProps.js scripts/scrivar/context.js scripts/scrivar/panelModel.js \
+         scripts/scrivar/panel.js scripts/scrivar/rulesTab.js scripts/scrivar/referencesTab.js \
+         resources/styles/scrivar-tabs.css; do
     [ -f "$f" ] || { echo "ERROR: $f missing (commit the Scrivar plugin files first)"; exit 1; }
 done
 
 python3 - <<'PY'
 MARKER = 'SCRIVAR-RULES'
 
-def patch(path, pairs, counts=None):
+def patch(path, pairs, counts=None, marker=MARKER):
     """Apply (old, new) replacements once each; marker-guarded per file."""
     s = open(path).read()
-    if MARKER in s:
-        print(path + ': ' + MARKER + ' already applied')
+    if marker in s:
+        print(path + ': ' + marker + ' already applied')
         return
     for old, new in pairs:
         n = s.count(old)
         if n != 1:
             raise SystemExit('ERROR: %s anchor found %d times (want 1): %r' % (path, n, old[:80]))
         s = s.replace(old, new, 1)
-    if MARKER not in s:
-        raise SystemExit('ERROR: %s patched without the %s marker' % (path, MARKER))
+    if marker not in s:
+        raise SystemExit('ERROR: %s patched without the %s marker' % (path, marker))
     open(path, 'w').write(s)
-    print(path + ': ' + MARKER + ' applied')
+    print(path + ': ' + marker + ' applied')
 
 # --- 1. index.html: load docProps.js + context.js right after the engine -----
 patch('index.html', [
@@ -372,6 +383,60 @@ patch('scripts/engine/library.js', [
 			let prompt = "Give one link to a well-known reference page (such as Wikipedia) that explains the following text. Return only the URL. If you are not certain such a page exists, return exactly: NO_LINK";
 			prompt += "\\nText: \\"\\"\\"\\n";"""),
 ])
+# --- 7. SCRIVAR-TABS: docked AI panel with Chat / Rules / References tabs ------
+TABS = 'SCRIVAR-TABS'
+
+# register.js: open docked by default (a user's explicit undock choice, stored
+# by onDockedChanged, is kept); hand the chat window to the background-page
+# host for the tabs' document reads/writes (AI.Scrivar.attachPanel).
+patch('scripts/engine/register.js', [
+("""		let panelPlace = window.localStorage.getItem("onlyoffice_ai_chat_placement") || "window";
+""",
+"""		// SCRIVAR-TABS: the AI panel opens docked on the right unless the user undocked it
+		let panelPlace = window.localStorage.getItem("onlyoffice_ai_chat_placement") || "panelRight";
+"""),
+("""		chatWindow.attachEvent("onStopAgent", function() {
+""",
+"""		// SCRIVAR-TABS: the Rules / References tabs ask THIS page for every document
+		// read/write (the shared command queue); see AI.Scrivar.attachPanel
+		if (window.AI && AI.Scrivar && AI.Scrivar.attachPanel) AI.Scrivar.attachPanel(chatWindow);
+		chatWindow.attachEvent("onStopAgent", function() {
+"""),
+], marker=TABS)
+
+# chat.html: styles + scripts after chat.js (the panel wraps chat.js events),
+# and the tab strip + tab panels above the existing chat body.
+patch('chat.html', [
+("""	<script type="text/javascript" src="scripts/chat.js"></script>
+""",
+"""	<script type="text/javascript" src="scripts/chat.js"></script>
+
+	<!-- SCRIVAR-TABS: Chat / Rules / References. Document reads/writes are done by
+	     the background plugin page (the window never runs editor commands). -->
+	<link rel="stylesheet" href="./resources/styles/scrivar-tabs.css">
+	<script type="text/javascript" src="scripts/scrivar/docProps.js"></script>
+	<script type="text/javascript" src="scripts/scrivar/context.js"></script>
+	<script type="text/javascript" src="scripts/scrivar/panelModel.js"></script>
+	<script type="text/javascript" src="scripts/scrivar/panel.js"></script>
+	<script type="text/javascript" src="scripts/scrivar/rulesTab.js"></script>
+	<script type="text/javascript" src="scripts/scrivar/referencesTab.js"></script>
+"""),
+("""<body style="display: flex;">
+	<div id="chat_window" class="chat_window hidden">
+""",
+"""<body style="display: flex;">
+	<!-- SCRIVAR-TABS: tab strip -->
+	<div id="scrivar_tabs" class="scrivar-tabs" role="tablist" aria-label="AI">
+		<button type="button" class="scrivar-tab selected" data-tab="chat" role="tab" aria-selected="true" aria-controls="chat_window"><span class="i18n">Chat</span></button>
+		<button type="button" class="scrivar-tab" data-tab="rules" role="tab" aria-selected="false" aria-controls="scrivar_tab_rules" tabindex="-1"><span class="i18n">Rules</span></button>
+		<button type="button" class="scrivar-tab" data-tab="references" role="tab" aria-selected="false" aria-controls="scrivar_tab_references" tabindex="-1"><span class="i18n">References</span></button>
+	</div>
+	<div id="scrivar_tab_rules" class="scrivar-tabpanel hidden" role="tabpanel"></div>
+	<div id="scrivar_tab_references" class="scrivar-tabpanel hidden" role="tabpanel"></div>
+	<div id="chat_window" class="chat_window hidden">
+"""),
+], marker=TABS)
+
 PY
 
 for f in index.html scripts/code.js scripts/engine/engine.js scripts/engine/register.js scripts/engine/library.js \
@@ -379,6 +444,20 @@ for f in index.html scripts/code.js scripts/engine/engine.js scripts/engine/regi
          scripts/text-annotations/custom-annotations/custom-annotator.js; do
     grep -q SCRIVAR-RULES "$f" || { echo "ERROR: $f rules patch failed"; exit 1; }
 done
+for f in scripts/engine/register.js chat.html; do
+    grep -q SCRIVAR-TABS "$f" || { echo "ERROR: $f tabs patch failed"; exit 1; }
+done
+grep -q '"onlyoffice_ai_chat_placement") || "panelRight"' scripts/engine/register.js \
+    || { echo "ERROR: register.js does not default the AI panel to docked"; exit 1; }
+for f in scripts/scrivar/docProps.js scripts/scrivar/context.js scripts/scrivar/panelModel.js \
+         scripts/scrivar/panel.js scripts/scrivar/rulesTab.js scripts/scrivar/referencesTab.js; do
+    grep -q "src=\"$f\"" chat.html || { echo "ERROR: chat.html does not load $f"; exit 1; }
+done
+# The panel window scripts must never run editor commands themselves (shared queue).
+if grep -nE 'callCommand|executeMethod' scripts/scrivar/panel.js scripts/scrivar/rulesTab.js \
+        scripts/scrivar/referencesTab.js scripts/scrivar/panelModel.js; then
+    echo "ERROR: a panel window script calls the editor directly"; exit 1
+fi
 if grep -q 'OnlyOffice' scripts/helpers/helperFuncs.js; then echo "ERROR: helperFuncs.js still says OnlyOffice"; exit 1; fi
 # Each setAction tag must reference a known action id.
 if grep -ho "setAction('[a-z_]*')" scripts/engine/register.js scripts/text-annotations/*.js scripts/text-annotations/custom-annotations/*.js \
@@ -388,7 +467,8 @@ fi
 for f in scripts/code.js scripts/engine/engine.js scripts/engine/register.js scripts/engine/library.js scripts/helpers/helperFuncs.js \
          scripts/text-annotations/spelling.js scripts/text-annotations/grammar.js \
          scripts/text-annotations/custom-annotations/custom-annotator.js \
-         scripts/scrivar/docProps.js scripts/scrivar/context.js; do
+         scripts/scrivar/docProps.js scripts/scrivar/context.js scripts/scrivar/panelModel.js \
+         scripts/scrivar/panel.js scripts/scrivar/rulesTab.js scripts/scrivar/referencesTab.js; do
     node --check "$f" || { echo "ERROR: $f does not parse"; exit 1; }
 done
 
