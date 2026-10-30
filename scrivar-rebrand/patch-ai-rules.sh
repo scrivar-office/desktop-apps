@@ -15,16 +15,24 @@
 # This sweep only wires them into the UPSTREAM files:
 #   1. index.html   — load the two scripts (the only page that loads engine.js;
 #                     every request is made from the background plugin page)
-#   2. engine.js    — remember each request's ActionType; build + attach the
-#                     context to Scrivar AI chat bodies; surface a late stream
-#                     error frame that shares a batch with content chunks; route
-#                     the default error toast to the Subscribe flow
-#   3. register.js  — tag every action (menu actions, chat) with its Scrivar id;
-#                     chat's tool contract rides as context.toolContract;
-#                     "Explain text in hyperlink" understands NO_LINK
+#   2. engine.js    — remember each request's ActionType; take its action tag
+#                     synchronously at the top of _wrapRequest (per-request,
+#                     before the Block await); build + attach the context to
+#                     Scrivar AI chat bodies; surface a late stream error frame
+#                     that shares a batch with content chunks; route the default
+#                     error toast to the Subscribe flow
+#   3. register.js  — read the document's rules BEFORE a user action's Block
+#                     (prefetchDocLayer; the editor skips plugin commands during
+#                     Block), then tag every action (menu actions, chat) with its
+#                     Scrivar id; chat's tool contract rides as
+#                     context.toolContract; "Explain text in hyperlink" understands NO_LINK
+#   3b. code.js     — read the open document's rules once at plugin init
 #   4. annotators   — spelling/grammar/custom assistants tag their requests
+#                     (they never read the document: cache only)
 #   5. helperFuncs  — "OnlyOffice" -> "Scrivar Office" in the AI tool prompts
-#   6. library.js   — clearer Make shorter / Keywords / Explain-as-link prompts
+#   6. library.js   — Asc.Editor.callCommand goes through the shared one-at-a-time
+#                     command queue (ScrivarDocProps.runCommand); clearer
+#                     Make shorter / Keywords / Explain-as-link prompts
 #
 # Run order: AFTER patch-ai-plugin.sh (several anchors include its
 # SCRIVAR-NOTICE / SCRIVAR-LOCK edits). Re-run after any onlyoffice.github.io
@@ -69,9 +77,9 @@ patch('index.html', [
 
 # --- 2. engine.js -------------------------------------------------------------
 CTX_DOC = """		// SCRIVAR-RULES: the Scrivar AI request context (action, document rules,
-		// references, tool contract). Taken synchronously before any await, so a
-		// tag set by AI.Scrivar.setAction() right before the call is this request's.
-		let scrivarCtx = (window.AI && AI.Scrivar) ? AI.Scrivar.getContext(this.actionType) : null;
+		// references, tool contract). The action is this request's own tag, taken
+		// in _wrapRequest; the document rules come from AI.Scrivar's cache.
+		let scrivarCtx = (window.AI && AI.Scrivar) ? AI.Scrivar.getContext(this.actionType, this.scrivarAction || null) : null;
 		if (scrivarCtx && !AI.Scrivar.isScrivarProvider(provider))
 			scrivarCtx = null;
 		if (scrivarCtx)
@@ -96,6 +104,14 @@ patch('scripts/engine/engine.js', [
 		request.actionType = action; // SCRIVAR-RULES: getContext() falls back on it
 		return request;
 	};
+"""),
+# a2. the action tag belongs to THIS request: take it synchronously, before
+#     _wrapRequest's first await (StartAction Block), so a background request
+#     tagging itself during that await cannot steal or overwrite it.
+("""	AI.Request.prototype._wrapRequest = async function(func, data, block, streamFunc) {
+""",
+"""	AI.Request.prototype._wrapRequest = async function(func, data, block, streamFunc) {
+		this.scrivarAction = (window.AI && AI.Scrivar) ? AI.Scrivar.takeAction() : null; // SCRIVAR-RULES
 """),
 # b. one subscribe flow: the default error toast (right-click actions,
 #    annotators) opens the Cloud & AI window when the add-on is not active.
@@ -199,11 +215,27 @@ else:
         n = len(rx.findall(s))
         if n < 1:
             raise SystemExit('ERROR: register.js anchor not found: let prompt = Asc.Prompts.%s(...)' % fn)
-        s = rx.sub(lambda m: m.group(1) + m.group(2) + m.group(1) +
+        # read this document's rules BEFORE the request's Block starts (the
+        # editor skips plugin commands during Block), then tag the request on
+        # the line right before it.
+        s = rx.sub(lambda m: m.group(1) + "if (AI.Scrivar) await AI.Scrivar.prefetchDocLayer(); // SCRIVAR-RULES\n" +
+                   m.group(1) + m.group(2) + m.group(1) +
                    "AI.Scrivar && AI.Scrivar.setAction('" + action + "'); // SCRIVAR-RULES\n", s)
         print('register.js: %s -> %s (%d site%s)' % (fn, action, n, '' if n == 1 else 's'))
 
     pairs = [
+    # b0. chat: read the document's rules before the first turn's Block
+    ("""				iteration++;
+
+				await Asc.Editor.callMethod("StartAction", ["Block", "AI (" + requestEngine.modelUI.name + ")"]);""",
+     """				iteration++;
+
+				// SCRIVAR-RULES: read this document's rules BEFORE the Block (the
+				// editor skips plugin commands during a Block long action).
+				if (AI.Scrivar && iteration === 1)
+					await AI.Scrivar.prefetchDocLayer();
+
+				await Asc.Editor.callMethod("StartAction", ["Block", "AI (" + requestEngine.modelUI.name + ")"]);"""),
     # b. chat: tag every agent-loop turn right before the request (sync)
     ("""				let isStreamToChat = false;
 				let fullResponse = await requestEngine.chatRequestAgent(""",
@@ -243,6 +275,17 @@ else:
         s = s.replace(old, new, 1)
     open(p, 'w').write(s)
     print(p + ': ' + MARKER + ' applied')
+
+# --- 3b. code.js: read the open document's rules at plugin init -------------
+patch('scripts/code.js', [
+("""		Asc.Buttons.registerContextMenu();
+		Asc.Buttons.registerToolbarMenu();
+""",
+"""		Asc.Buttons.registerContextMenu();
+		Asc.Buttons.registerToolbarMenu();
+		if (window.AI && AI.Scrivar) AI.Scrivar.prefetchDocLayer(); // SCRIVAR-RULES: this document's rules, read at open
+"""),
+])
 
 # --- 4. annotators: tag right before each request (sync with the engine) ----
 patch('scripts/text-annotations/spelling.js', [
@@ -290,6 +333,18 @@ else:
 
 # --- 6. library.js: prompt templates -------------------------------------------
 patch('scripts/engine/library.js', [
+# one command at a time: the plugin API has a single callCommand callback slot
+("""	Editor.callCommand = async function(func)
+	{
+		return new Promise(resolve => (function(){""",
+"""	Editor.callCommand = async function(func)
+	{
+		// SCRIVAR-RULES: one command at a time through the queue shared with the
+		// Scrivar document-rules reads (the plugin API has ONE callCommand
+		// callback slot; overlapping commands swap or lose their results).
+		if (window.ScrivarDocProps && window.ScrivarDocProps.runCommand)
+			return await window.ScrivarDocProps.runCommand(func);
+		return new Promise(resolve => (function(){"""),
 ("""		getTextShorterPrompt(content) {
 			let prompt = "Make the following text simpler. Return only the resulting text.";
 			prompt += "Text: \\"\\"\\"\\n";""",
@@ -319,7 +374,7 @@ patch('scripts/engine/library.js', [
 ])
 PY
 
-for f in index.html scripts/engine/engine.js scripts/engine/register.js scripts/engine/library.js \
+for f in index.html scripts/code.js scripts/engine/engine.js scripts/engine/register.js scripts/engine/library.js \
          scripts/helpers/helperFuncs.js scripts/text-annotations/spelling.js scripts/text-annotations/grammar.js \
          scripts/text-annotations/custom-annotations/custom-annotator.js; do
     grep -q SCRIVAR-RULES "$f" || { echo "ERROR: $f rules patch failed"; exit 1; }
@@ -330,7 +385,7 @@ if grep -ho "setAction('[a-z_]*')" scripts/engine/register.js scripts/text-annot
      | sed "s/setAction('\(.*\)')/\1/" | grep -vxE 'chat|rewrite|longer|shorter|summarize|fix|translate|explain|explain_link|keywords|assistant|annotate_spelling|annotate_grammar'; then
     echo "ERROR: unknown Scrivar action id tagged"; exit 1
 fi
-for f in scripts/engine/engine.js scripts/engine/register.js scripts/engine/library.js scripts/helpers/helperFuncs.js \
+for f in scripts/code.js scripts/engine/engine.js scripts/engine/register.js scripts/engine/library.js scripts/helpers/helperFuncs.js \
          scripts/text-annotations/spelling.js scripts/text-annotations/grammar.js \
          scripts/text-annotations/custom-annotations/custom-annotator.js \
          scripts/scrivar/docProps.js scripts/scrivar/context.js; do
