@@ -100,7 +100,7 @@
     // --- SCRIVAR-REBRAND: AGPL "based on" credit + source links (additive; keep across rebases) ---
     {
         NSTextField * creditField = [NSTextField labelWithString:
-            @"Based on ONLYOFFICE® Desktop Editors — modified by Scrivar.\nLicensed under the GNU AGPL v3."];
+            @"A modified version of ONLYOFFICE® Desktop Editors, originally developed by Ascensio System SIA.\nModified by Scrivar Inc. since July 20, 2026. Licensed under the GNU AGPL v3."];
         [creditField setFont:[NSFont systemFontOfSize:11]];
         [creditField setTextColor:[NSColor secondaryLabelColor]];
         [creditField setAlignment:NSTextAlignmentCenter];

@@ -113,7 +113,7 @@
                                 <div class="about-field"><a class="ver-changelog link" draggable='false' target="popup" href=${_opts.changelog} l10n>${_lang.aboutChangelog}</a></div>
                                 <a class="ver-site link about-field" target="popup" href="${_opts.link}">${_opts.site}</a>
                                 <div class="ver-copyright about-field">${_opts.rights}</div>
-                                <div class="ver-copyright about-field" style="margin-top:8px;opacity:.7;font-size:11px;line-height:1.4">Based on ONLYOFFICE&reg; Desktop Editors &mdash; modified by Scrivar. GNU AGPL v3. <a class="link" target="popup" href="https://github.com/scrivar-office">Source code</a></div>
+                                <div class="ver-copyright about-field" style="margin-top:8px;opacity:.7;font-size:11px;line-height:1.4">This is a modified version of ONLYOFFICE&reg; Desktop Editors, originally developed by Ascensio System SIA. Modified by Scrivar Inc. since July 20, 2026. Licensed under the GNU AGPL v3. <a class="link" target="popup" href="https://github.com/scrivar-office">Source code</a> &middot; <a class="link" target="popup" href="https://www.gnu.org/licenses/agpl-3.0.html">License</a></div>
                             </div>
                         </div>`+
                         // '<div class="box-license flex-fill">'+
